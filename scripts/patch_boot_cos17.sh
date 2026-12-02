@@ -6,20 +6,35 @@
 # 4. Optionally set androidboot.selinux=permissive and printk.devkmsg=on for bring-up
 set -Eeuo pipefail
 
-BOOT_IN="${1:?usage: patch_boot_cos17.sh <boot-in.img> <boot-out.img> [permissive|enforcing] [debug_kmsg:0|1]}"
-BOOT_OUT="${2:?usage: patch_boot_cos17.sh <boot-in.img> <boot-out.img> [permissive|enforcing] [debug_kmsg:0|1]}"
+BOOT_IN="${1:?usage: patch_boot_cos17.sh <boot-in.img> <boot-out.img> [permissive|enforcing] [debug_kmsg:0|1] [kernel_image]}"
+BOOT_OUT="${2:?usage: patch_boot_cos17.sh <boot-in.img> <boot-out.img> [permissive|enforcing] [debug_kmsg:0|1] [kernel_image]}"
 SELINUX_MODE="${3:-permissive}"
 DEBUG_KMSG="${4:-1}"
+KERNEL_IMG="${5:-}"
 MAGISKBOOT="${MAGISKBOOT:-magiskboot}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/boot-cos17.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 cp -f "$BOOT_IN" "$WORK/boot.img"
+if [ -n "$KERNEL_IMG" ]; then
+  KERNEL_IMG="$(realpath "$KERNEL_IMG")"
+fi
 cd "$WORK"
 
 echo "===== UNPACKING BOOT IMAGE ====="
 "$MAGISKBOOT" unpack -h boot.img
+ls -la "$WORK"
+
+if [ -n "$KERNEL_IMG" ]; then
+  echo "===== SWAPPING KERNEL WITH ANDROID 17 (epoll_pwait2) IMAGE ====="
+  [ -f "$KERNEL_IMG" ] || { echo "[FATAL] Missing kernel image: $KERNEL_IMG"; exit 1; }
+  echo "  Old kernel: $(ls -lh kernel 2>/dev/null || echo none)"
+  cp -f "$KERNEL_IMG" "$WORK/kernel"
+  echo "  New kernel: $(ls -lh kernel) [$(file -b kernel || true)]"
+  # Verify ARM64 Image magic ("ARMd" at offset 0x38)
+  python3 -c 'import pathlib; b=pathlib.Path("kernel").read_bytes(); assert b[0x38:0x3c]==b"ARMd", f"Bad ARM64 Image magic: {b[0x38:0x3c]!r}"; print("  [PASS] Verified ARM64 Image magic (ARMd)")'
+fi
 
 echo "=== Original boot header ==="
 cat header
