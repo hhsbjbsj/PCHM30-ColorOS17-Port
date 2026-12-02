@@ -55,4 +55,5 @@ jobs:
           set -Eeuo pipefail
           gh release upload pchm30-a17-assets-v1 \
             /tmp/extract_games/out/OplusGames-COS17-PJZ110_17.0.1.202.apk \
+            --repo "${{ github.repository }}" \
             --clobber
