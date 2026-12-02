@@ -149,7 +149,7 @@ while IFS= read -r -d '' ddir; do
     [ -e "$appdir" ] || continue
     bname="$(basename "$appdir")"
     case "$bname" in
-      *FileManager*|*MyFiles*|*Clock*|*AlarmClock*|*Calculator*|*SoundRecorder*|*Recorder*|*Note*|*Weather*|*Compass*|*Calendar*)
+      *FileManager*|*MyFiles*|*Clock*|*AlarmClock*|*Calculator*|*Note*|*Weather*|*Calendar*|*PhoneManager*|*OShare*)
         echo "  [KEEP del-app utility] $appdir"
         ;;
       *)
@@ -189,7 +189,7 @@ for pat in "*KeKeMarket*" "*HeyTapMarket*" \
            "*GameCenter*" "*GameSpace*" "*OplusGames*" "*Video*" "*KeKePay*" "*Wallet*" "*FinShell*" \
            "*Breeno*" "*SpeechAssist*" "*GlobalSearch*" "*OplusStore*" "*HeyTapCloud*" \
            "*Taobao*" "*Douyin*" "*Weibo*" "*Meituan*" "*Pinduoduo*" "*Ximalaya*" "*QQ*" "*WeChat*" "*Alipay*" \
-           "*HeartRateDetect*" "*ChildrenSpace*" "*SmartDrive*" "*CarLink*" "*OShare*" "*OplusCast*" \
+           "*HeartRateDetect*" "*ChildrenSpace*" "*SmartDrive*" "*CarLink*" "*OplusCast*" \
            "AIUnit" "*AIGC*" "*LLM*" "*OplusAI*" "*AIMemory*" "*AISearch*" "*VoiceTranslation*" "*Translate*" \
            "Instant" "Portrait" "LinktoWindows" "AONService" "Aod" "RemoteControl" "OCar" \
            "*Health*" "*OplusRead*" "*HeyTapRead*" "*QuickDeviceConnect*" "*OplusDocVault*" \
@@ -1556,14 +1556,39 @@ cat >> "$FC_MERGED" <<'EOF_FC'
 EOF_FC
 
 SYS_IMG="$OUT_DIR/system-cos17-erofs.img"
-mkfs.erofs \
-  -zlz4hc,9 \
-  -T 1230768000 \
-  --mount-point=/ \
-  --file-contexts="$FC_MERGED" \
-  "$SYS_IMG" "$WORK/merged"
+pack_erofs() {
+  rm -f "$SYS_IMG"
+  mkfs.erofs \
+    -zlz4hc,9 \
+    -T 1230768000 \
+    --mount-point=/ \
+    --file-contexts="$FC_MERGED" \
+    "$SYS_IMG" "$WORK/merged"
+}
+pack_erofs
 
 echo "===== 9. VERIFYING EROFS INTEGRITY & SIZE BUDGET ====="
+IMG_BYTES="$(stat -c%s "$SYS_IMG")"
+IMG_MIB=$((IMG_BYTES / 1024 / 1024))
+echo "system-cos17-erofs.img (pass 1): ${IMG_BYTES} bytes (${IMG_MIB} MiB) | sda7 max: ${MAX_SYSTEM_BYTES} bytes (5220 MiB)"
+
+# Auto-fit guard: NEVER drop PhoneManager / OShare / FileManager / Clock / Calculator / FindMyPhone / BaiduInput
+if [ "$IMG_BYTES" -gt "$MAX_SYSTEM_BYTES" ]; then
+  echo "[WARN] Exceeded sda7 budget by $(( (IMG_BYTES - MAX_SYSTEM_BYTES) / 1024 / 1024 )) MiB; auto-trimming optional extras..."
+  for trim_pat in "*Weather*" "*Note*" "*Calendar*"; do
+    found="$(find "$WORK/merged"/my_*/del-app -maxdepth 2 -type d -iname "$trim_pat" 2>/dev/null || true)"
+    if [ -n "$found" ]; then
+      echo "  [AUTO-TRIM] $found"
+      rm -rf $found
+      pack_erofs
+      IMG_BYTES="$(stat -c%s "$SYS_IMG")"
+      IMG_MIB=$((IMG_BYTES / 1024 / 1024))
+      echo "  -> repacked size: ${IMG_MIB} MiB (max 5220 MiB)"
+      [ "$IMG_BYTES" -le "$MAX_SYSTEM_BYTES" ] && break
+    fi
+  done
+fi
+
 fsck.erofs "$SYS_IMG"
 IMG_BYTES="$(stat -c%s "$SYS_IMG")"
 IMG_MIB=$((IMG_BYTES / 1024 / 1024))
