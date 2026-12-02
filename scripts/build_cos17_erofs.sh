@@ -175,7 +175,9 @@ for pat in "*KeKeMarket*" "*HeyTapMarket*" \
            "Instant" "Portrait" "LinktoWindows" "AONService" "Aod" "RemoteControl" "OCar" \
            "*Health*" "*OplusRead*" "*HeyTapRead*" "*QuickDeviceConnect*" "*OplusDocVault*" \
            "*OppoCommunity*" "*OnePlusCommunity*" "*Community*" "*OplusTravel*" "*FindMyPhone*" \
-           "*SmartHome*" "*HeyTapHome*" "*OplusMember*" "*OplusMall*" "*LiveWallpaper*" "*WallpaperVideo*"; do
+           "*SmartHome*" "*HeyTapHome*" "*OplusMember*" "*OplusMall*" "*LiveWallpaper*" "*WallpaperVideo*" \
+           "NewCallSdk" "Pictorial" "UMS" "MSPService" "dmp" "OPSynergy" "ColorDirectService" \
+           "SceneService" "AccessoryFramework" "StdSP" "AssistantScreen"; do
   find "$WORK/merged"/my_stock/app "$WORK/merged"/my_stock/priv-app \
        "$WORK/merged"/my_heytap/app "$WORK/merged"/my_heytap/priv-app \
        "$WORK/merged"/my_bigball/app "$WORK/merged"/my_bigball/priv-app \
@@ -759,8 +761,8 @@ patch_prop_file(
         "ro.product.system.model": "PCHM30",
         "ro.product.system.device": "OP4A54",
         "ro.product.system.name": "PCHM30",
-        "ro.system.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP1A.260605.001/1790000000000:user/release-keys",
-        "ro.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP1A.260605.001/1790000000000:user/release-keys",
+        "ro.system.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP2A.260605.016/1790000000000:user/release-keys",
+        "ro.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP2A.260605.016/1790000000000:user/release-keys",
         "ro.build.version.opporom": "V17.0.0",
         "ro.rom.version": "V17.0.0",
         "ro.vendor.oplus.regionmark": "CN",
@@ -790,7 +792,7 @@ for se_cand in (root / "system_ext/etc/build.prop", root / "system/system_ext/et
                 "ro.product.system_ext.model": "PCHM30",
                 "ro.product.system_ext.device": "OP4A54",
                 "ro.product.system_ext.name": "PCHM30",
-                "ro.system_ext.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP1A.260605.001/1790000000000:user/release-keys",
+                "ro.system_ext.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP2A.260605.016/1790000000000:user/release-keys",
             },
             strip_list=(),
         )
@@ -929,8 +931,8 @@ prod_identity = {
     "ro.product.product.model": "PCHM30",
     "ro.product.product.device": "OP4A54",
     "ro.product.product.name": "PCHM30",
-    "ro.product.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP1A.260605.001/1790000000000:user/release-keys",
-    "ro.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP1A.260605.001/1790000000000:user/release-keys",
+    "ro.product.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP2A.260605.016/1790000000000:user/release-keys",
+    "ro.build.fingerprint": "OPPO/PCHM30/OP4A54:17/CP2A.260605.016/1790000000000:user/release-keys",
     "ro.build.version.opporom": "V17.0.0",
     "ro.rom.version": "V17.0.0",
     "ro.vendor.oplus.regionmark": "CN",
