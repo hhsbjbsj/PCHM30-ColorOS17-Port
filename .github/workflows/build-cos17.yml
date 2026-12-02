@@ -1,0 +1,163 @@
+name: Build PCHM30 ColorOS 17 EROFS Port
+
+on:
+  workflow_dispatch:
+    inputs:
+      donor_preset:
+        description: 'Official ColorOS 17 (Android 17) Qualcomm Donor Full OTA'
+        required: true
+        default: 'PJZ110_17.0.1.202'
+        type: choice
+        options:
+          - 'PJZ110_17.0.1.202'
+          - 'PLK110_17.0.1.201'
+          - 'PLY110_17.0.0.101'
+          - 'PLU110_17.0.0.100'
+          - 'PJD110_17.0.0.100'
+          - 'custom'
+      custom_donor_url:
+        description: 'Custom Donor Full OTA URL (only when donor_preset=custom)'
+        required: false
+        default: ''
+        type: string
+      selinux_mode:
+        description: 'Boot SELinux mode (use permissive for bring-up)'
+        required: true
+        default: 'permissive'
+        type: choice
+        options:
+          - 'permissive'
+          - 'enforcing'
+
+permissions:
+  contents: write
+
+jobs:
+  build-cos17:
+    name: Build ColorOS 17 EROFS + Boot for PCHM30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free runner disk space for 9GB OTA + extraction
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost || true
+          df -h
+
+      - name: Checkout PCHM30-ColorOS17-Port
+        uses: actions/checkout@v4
+
+      - name: Install build tooling (erofs-utils, aria2, zstd, payload-dumper-go, magiskboot)
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils aria2 zstd cpio unzip file android-sdk-libsparse-utils apksigner zipalign aapt
+
+          curl -fSL "https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_amd64.tar.gz" -o /tmp/pd.tar.gz
+          tar -xzf /tmp/pd.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/payload-dumper-go /usr/local/bin/payload-dumper-go
+          rm -f /tmp/pd.tar.gz /tmp/payload-dumper-go
+
+          curl -fSL "https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk" -o /tmp/magisk.apk
+          unzip -o -j /tmp/magisk.apk lib/x86_64/libmagiskboot.so -d /tmp
+          sudo install -m 0755 /tmp/libmagiskboot.so /usr/local/bin/magiskboot
+          rm -f /tmp/magisk.apk /tmp/libmagiskboot.so
+
+          mkfs.erofs --help | head -n 3 || true
+          payload-dumper-go -h || true
+          magiskboot 2>&1 | head -n 5 || true
+
+      - name: Download PCHM30 Android 17 base assets (Run10 epoll_pwait2 boot.img + native A17 VNDK 30 APEX)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/base_assets
+          gh release download pchm30-a17-assets-v1 \
+            -p boot-run10-a17.img \
+            -p com.android.vndk.v30.apex \
+            -D /tmp/base_assets
+          ls -lh /tmp/base_assets
+
+      - name: Build patched boot-cos17.img (Run10 A17 kernel + EROFS /system + no euclid my_* overrides)
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/cos17_out
+          chmod +x scripts/patch_boot_cos17.sh scripts/build_cos17_erofs.sh
+          ./scripts/patch_boot_cos17.sh \
+            /tmp/base_assets/boot-run10-a17.img \
+            /tmp/cos17_out/boot-cos17.img \
+            "${{ inputs.selinux_mode }}" \
+            1
+
+      - name: Build single-partition ColorOS 17 EROFS system.img (<= 5.10 GiB)
+        run: |
+          set -Eeuo pipefail
+          case "${{ inputs.donor_preset }}" in
+            PJZ110_17.0.1.202)
+              DONOR_URL="https://component-ota-cn.allawntech.com/downloadCheck?c=388fa3159a363ce13909c402dff0b57b&p=a6c78fdd3654888b3ace8cfa16cc326d9725f9b24f3054f685bc00be93280096ebbe66d2b62a3527e83dd3282179&d=e181cd82745f88956e8098ec0182623bca30a2a51b7b03ead6e04ce9ca7400d5b4e921c5b4276d&g=0ff0fafc3b2d47d6b2a7fe78ec3d78a5&id=6b06ad33350d39017fff56a3&taste=1&supportDLTaste=0&mode=1&tr=manual&s=5ad78fd889f97fa10e098e865182f3be"
+              ;;
+            PLK110_17.0.1.201)
+              DONOR_URL="https://component-ota-cn.allawntech.com/downloadCheck?c=0d4a43d63dd3c2b32086e9973f1aa403&p=a6c78fdd3655888830ced4a747cc3364c525abe3183254f1d4eb00b1c07c52c3b8eb3689e0796220bb38d3282179&d=e181cd82745f88956e8098ec0182623bca30a2a51b7b03ead6e04ce9ca7400d5b4e921c5b4276d&g=0dc93ba3a592f19d851cc5cb2024f906&id=6af574e27d8131017f159f10&taste=1&supportDLTaste=0&mode=1&tr=manual&s=38a60ec2d2636bece7d3d40a59718cab"
+              ;;
+            PLY110_17.0.0.101)
+              DONOR_URL="https://component-ota-cn.allawntech.com/downloadCheck?c=11057c9466c98f9152bd9d211ebba89b&p=a6c78fdd3654888a3dce89fa44cc34619772fbe6186054ff8cba5bb0907c5595bfec62d9b12c6522ee3cd3282179&d=e181cd82745f88956e8098ec0182623bca30a2a51b7b03ead6e04ce9ca7400d5b4e921c5b4276d&g=8735d75e7ee5397849af6d948d22664b&id=6aeae7a1350d39017fff32f2&taste=1&supportDLTaste=0&mode=1&tr=manual&s=73fc8d84336c40ec06939cad682c67ba"
+              ;;
+            PLU110_17.0.0.100)
+              DONOR_URL="https://component-ota-cn.allawntech.com/downloadCheck?c=80202dc7c153b8151a0556742461b24d&p=a6c78fdd3654888b3bce8ca9469d35379270f9e34f3554f484b85aed912855c7e2ed678aee2a6373be3ad3282179&d=e181cd82745f88956e8098ec0182623bca30a2a51b7b03ead6e04ce9ca7400d5b4e921c5b4276d&g=fade2a47c4196f06b6df822f420a817f&id=6afe6039350d39017fff4c5b&taste=1&supportDLTaste=0&mode=1&tr=manual&s=2d173a9cae588408c3ac627c0732902c"
+              ;;
+            PJD110_17.0.0.100)
+              DONOR_URL="https://component-ota-cn.allawntech.com/downloadCheck?c=85d6e4cafaaf9a679655f93fb645bda6&p=a6c78fdd3655888830ce8bab4b9764679476f4e8196554f68cb65bbb967e5697e2ed6bdde0293023b86ed3282179&d=e181cd82745f88956e8098ec0182623bca30a2a51b7b03ead6e04ce9ca7400d5b4e921c5b4276d&g=5cbbbce86419f344e019d8cfe8a91e5f&id=6ae336e4350d39017fff28e6&taste=1&supportDLTaste=0&mode=1&tr=manual&s=303d4eff3410a3c208a4cc802951bb6a"
+              ;;
+            custom)
+              DONOR_URL="${{ inputs.custom_donor_url }}"
+              ;;
+          esac
+          echo "Using DONOR_URL=$DONOR_URL"
+          sudo env PATH="$PATH" WORK_DIR="/tmp/cos17-work" \
+            ./scripts/build_cos17_erofs.sh \
+              "$DONOR_URL" \
+              "$PWD/pchm30_assets" \
+              /tmp/base_assets/com.android.vndk.v30.apex \
+              /tmp/cos17_out
+          sudo chown -R "$(id -u):$(id -g)" /tmp/cos17_out
+          ls -lh /tmp/cos17_out
+
+      - name: Compress and split system-cos17-erofs.img for GitHub Release (<= 1.8 GiB parts)
+        run: |
+          set -Eeuo pipefail
+          cd /tmp/cos17_out
+          zstd -T0 -3 -f system-cos17-erofs.img -o system-cos17-erofs.img.zst
+          rm -f system-cos17-erofs.img
+          split -b 1800M -d -a 2 system-cos17-erofs.img.zst system-cos17-erofs.img.zst.part
+          rm -f system-cos17-erofs.img.zst
+          sha256sum boot-cos17.img system-cos17-erofs.img.zst.part* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish Release with boot-cos17.img and system-cos17-erofs.img parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          TAG="cos17-${{ inputs.donor_preset }}-run${{ github.run_number }}"
+          {
+            echo "## PCHM30 ColorOS 17 EROFS Port (Build #${{ github.run_number }})"
+            echo "- **Donor**: \`${{ inputs.donor_preset }}\`"
+            echo "- **SELinux mode**: \`${{ inputs.selinux_mode }}\`"
+            echo "- **Target partition**: Stock \`/dev/block/sda7\` (5.10 GiB, NO repartition needed)"
+            echo ""
+            echo "### Build Report"
+            echo '```'
+            cat /tmp/cos17_out/build-report.txt
+            echo '```'
+          } > /tmp/cos17_out/release-notes.md
+          gh release create "$TAG" \
+            /tmp/cos17_out/boot-cos17.img \
+            /tmp/cos17_out/system-cos17-erofs.img.zst.part* \
+            /tmp/cos17_out/SHA256SUMS.txt \
+            /tmp/cos17_out/build-report.txt \
+            /tmp/cos17_out/sizes-before-debloat.txt \
+            /tmp/cos17_out/sizes-after-debloat.txt \
+            --title "PCHM30 ColorOS 17 (${{ inputs.donor_preset }} #${{ github.run_number }})" \
+            --notes-file /tmp/cos17_out/release-notes.md
