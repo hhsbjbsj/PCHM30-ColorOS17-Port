@@ -142,8 +142,27 @@ grep -E 'ro\.build\.version\.(release|sdk|oplusrom)|ro\.build\.display\.id' \
   "$SYS_DIR/build.prop" "$WORK/merged/my_manifest/build.prop" "$WORK/merged/my_product/build.prop" 2>/dev/null | head -n 30 || true
 
 echo "===== 5. DEBLOATING FLAGSHIP COLOROS 17 FOR PCHM30 5.10 GiB sda7 ====="
-find "$WORK/merged" -maxdepth 4 -type d -name "del-app" -print -exec rm -rf {} + 2>/dev/null || true
+# Preserve essential ColorOS utilities inside del-app (FileManager, Clock, Calculator, Notes, Recorder, Weather, Compass, Calendar, Music)
+# while removing third-party/bloat apps from del-app and preload!
+while IFS= read -r -d '' ddir; do
+  for appdir in "$ddir"/*; do
+    [ -e "$appdir" ] || continue
+    bname="$(basename "$appdir")"
+    case "$bname" in
+      *FileManager*|*MyFiles*|*Clock*|*AlarmClock*|*Calculator*|*SoundRecorder*|*Recorder*|*Note*|*Weather*|*Compass*|*Calendar*|*Music*)
+        echo "  [KEEP del-app utility] $appdir"
+        ;;
+      *)
+        echo "  [TRIM del-app] $appdir"
+        rm -rf "$appdir"
+        ;;
+    esac
+  done
+done < <(find "$WORK/merged" -maxdepth 4 -type d -name "del-app" -print0 2>/dev/null || true)
 find "$WORK/merged" -maxdepth 4 -type d -name "preload" -print -exec rm -rf {} + 2>/dev/null || true
+
+# Remove donor OnePlus 13 audio_policy_configuration*.xml in /my_* so ColorOS 17 audioserver loads PCHM30's /vendor/etc/audio_policy_configuration.xml!
+find "$WORK/merged"/my_* -maxdepth 3 -type f -name "audio_policy_configuration*.xml" -print -delete 2>/dev/null || true
 rm -rf "$PROD_DIR/etc/auto-install"* "$WORK/merged/product/etc/auto-install"* 2>/dev/null || true
 rm -rf "$WORK/merged"/verity_key "$SYS_DIR"/verity_key "$PROD_DIR"/verity_key 2>/dev/null || true
 rm -rf "$WORK/merged"/recovery-from-boot.p "$SYS_DIR"/recovery-from-boot.p "$PROD_DIR"/recovery-from-boot.p 2>/dev/null || true
