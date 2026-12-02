@@ -1,0 +1,58 @@
+name: Extract ColorOS 17 OplusGames APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract-games:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          df -h
+
+      - name: Install tools
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils aria2 unzip file aapt
+          curl -fSL "https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_amd64.tar.gz" -o /tmp/pd.tar.gz
+          tar -xzf /tmp/pd.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/payload-dumper-go /usr/local/bin/payload-dumper-go
+
+      - name: Extract OplusGames.apk from PJZ110_17.0.1.202 my_stock
+        run: |
+          set -Eeuo pipefail
+          WORK=/tmp/extract_games
+          mkdir -p "$WORK/imgs" "$WORK/mnt" "$WORK/out"
+          DONOR_URL="https://component-ota-cn.allawntech.com/downloadCheck?c=388fa3159a363ce13909c402dff0b57b&p=a6c78fdd3654888b3ace8cfa16cc326d9725f9b24f3054f685bc00be93280096ebbe66d2b62a3527e83dd3282179&d=e181cd82745f88956e8098ec0182623bca30a2a51b7b03ead6e04ce9ca7400d5b4e921c5b4276d&g=0ff0fafc3b2d47d6b2a7fe78ec3d78a5&id=6b06ad33350d39017fff56a3&taste=1&supportDLTaste=0&mode=1&tr=manual&s=5ad78fd889f97fa10e098e865182f3be"
+          LOC="$(curl -fsSI -H 'userid: oplus-ota|' -A 'okhttp/4.9.3' "$DONOR_URL" | awk 'BEGIN{IGNORECASE=1} /^location:/{sub(/^[^:]+:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit}')"
+          RESOLVED="${LOC:-$DONOR_URL}"
+          aria2c -x 16 -s 16 -k 1M --file-allocation=none --console-log-level=warn \
+            --header="userid: oplus-ota|" --header="User-Agent: okhttp/4.9.3" \
+            -d "$WORK" -o donor.zip "$RESOLVED"
+          unzip -o -j "$WORK/donor.zip" payload.bin -d "$WORK"
+          rm -f "$WORK/donor.zip"
+          payload-dumper-go -p my_stock -o "$WORK/imgs" "$WORK/payload.bin"
+          rm -f "$WORK/payload.bin"
+          sudo mount -t erofs -o ro,loop "$WORK/imgs/my_stock.img" "$WORK/mnt"
+          ls -laR "$WORK/mnt/priv-app/OplusGames"
+          cp -v "$WORK/mnt/priv-app/OplusGames/OplusGames.apk" "$WORK/out/OplusGames-COS17-PJZ110_17.0.1.202.apk"
+          aapt dump badging "$WORK/out/OplusGames-COS17-PJZ110_17.0.1.202.apk" | head -n 5 || true
+          unzip -l "$WORK/out/OplusGames-COS17-PJZ110_17.0.1.202.apk" | grep -E 'lib/.*\.so' | head -n 10 || true
+          sudo umount "$WORK/mnt"
+          ls -lh "$WORK/out"
+
+      - name: Upload OplusGames APK to pchm30-a17-assets-v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          gh release upload pchm30-a17-assets-v1 \
+            /tmp/extract_games/out/OplusGames-COS17-PJZ110_17.0.1.202.apk \
+            --clobber
