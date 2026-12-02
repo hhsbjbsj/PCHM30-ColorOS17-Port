@@ -725,6 +725,213 @@ else
   echo "  [WARN] $WIFI_RRO not found!"
 fi
 
+# 6.9c Patch /system_ext/lib64/libupdateprof.qti.so (update_profiles -> mov w0,#0; ret)
+# Fixes android.display thread 70s Watchdog deadlock & Recents freeze waiting for missing IQspmhal/default on SM6125!
+echo "=== Patching /system_ext/lib64/libupdateprof.qti.so (eliminate IQspmhal waitForService WDT deadlock) ==="
+UPROF_SO="$SYSEXT_DIR/lib64/libupdateprof.qti.so"
+if [ -f "$UPROF_SO" ]; then
+  python3 - "$UPROF_SO" <<'PY'
+import struct, sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+buf = bytearray(p.read_bytes())
+shoff = struct.unpack_from("<Q", buf, 40)[0]
+shentsz, shnum, shstrndx = struct.unpack_from("<HHH", buf, 58)
+def sec(i):
+    return struct.unpack_from("<IIQQQQIIQQ", buf, shoff + i * shentsz)
+shstr_off = sec(shstrndx)[4]
+def sname(o):
+    return bytes(buf[shstr_off + o:buf.index(0, shstr_off + o)]).decode("utf-8", "replace")
+secs = {sname(sec(i)[0]): sec(i) for i in range(shnum)}
+dynsym, dynstr, text = secs[".dynsym"], secs[".dynstr"], secs[".text"]
+
+patched = 0
+for off in range(dynsym[4], dynsym[4] + dynsym[5], 24):
+    st_name, _, _, _, st_val, _ = struct.unpack_from("<IBBHQQ", buf, off)
+    nm = bytes(buf[dynstr[4] + st_name:buf.index(0, dynstr[4] + st_name)]).decode("utf-8", "replace")
+    if nm == "update_profiles" and st_val >= text[3]:
+        foff = st_val - text[3] + text[4]
+        w0, w1 = struct.unpack_from("<II", buf, foff)
+        # Follow CFI jump table (bti c; b target) if present
+        if w0 == 0xd503245f and (w1 & 0xfc000000) == 0x14000000:
+            imm26 = w1 & 0x03ffffff
+            if imm26 & 0x02000000:
+                imm26 -= 0x04000000
+            target = foff + 4 + imm26 * 4
+        else:
+            target = foff
+        first_insn = struct.unpack_from("<I", buf, target)[0]
+        patch_off = target + (4 if first_insn in (0xd503245f, 0xd503241f, 0xd503249f, 0xd50324df) else 0)
+        struct.pack_into("<II", buf, patch_off, 0x52800000, 0xd65f03c0)  # mov w0, #0; ret
+        print(f"  [PASS] Patched libupdateprof.qti.so update_profiles @ 0x{patch_off:x} -> mov w0,#0; ret")
+        patched += 1
+        break
+
+assert patched == 1, "[FATAL] Could not locate update_profiles symbol in libupdateprof.qti.so!"
+p.write_bytes(buf)
+p.chmod(0o644)
+PY
+  rm -f "${UPROF_SO}.fsv_meta" 2>/dev/null || true
+fi
+
+# 6.9d Patch PCHM30 FrameworksResTarget.apk (bind-mounted over /vendor/overlay/FrameworksResTarget.apk on post-fs)
+# Kills Qualcomm 350px fake notch, black cutout fill mask, and OLED AOD on PCHM30 waterdrop LCD!
+echo "=== Patching /system_ext/etc/pchm30/FrameworksResTarget.apk (PCHM30 waterdrop LCD cutout) ==="
+FRT_APK="$SYSEXT_DIR/etc/pchm30/FrameworksResTarget.apk"
+if [ -f "$FRT_APK" ]; then
+  python3 - "$FRT_APK" <<'PY'
+import struct, sys, zipfile
+from pathlib import Path
+
+apk_path = Path(sys.argv[1])
+tmp_apk = apk_path.with_suffix(".unaligned.apk")
+
+old_cutout = b"M 0,0 L -175, 0 L -164.9859, 50.0 C -163.0157, 55.25359834575 -153.6857, 80.0 -122.2, 80.0 L 122.2, 80.0 C 153.6857, 80.0 163.0157, 55.25359834575 164.9859, 50.0 L 175, 0 Z"
+new_cutout = b"M -44,0 L -44,54 L 44,54 L 44,0 Z".ljust(len(old_cutout), b" ")
+assert len(new_cutout) == len(old_cutout)
+
+def patch_frt_arsc(d: bytes) -> tuple[bytes, int]:
+    ba = bytearray(d)
+    patched = 0
+    idx = ba.find(old_cutout)
+    assert idx != -1, "[FATAL] Cannot locate Qualcomm 350px cutout string in FrameworksResTarget.apk"
+    ba[idx:idx + len(old_cutout)] = new_cutout
+    print(f"  [PASS] Replaced 350px fake notch with PCHM30 waterdrop cutout @ arsc 0x{idx:x}")
+    patched += 1
+
+    def read_str_pool(buf, off):
+        _, hsz, sz, scnt, _, flags, sstart, _ = struct.unpack_from("<HHIIIIII", buf, off)
+        utf8 = bool(flags & (1 << 8))
+        out = []
+        for i in range(scnt):
+            so = off + sstart + struct.unpack_from("<I", buf, off + hsz + i * 4)[0]
+            if utf8:
+                b = buf[so]; so += 1
+                if b & 0x80: so += 1
+                b2 = buf[so]; so += 1
+                if b2 & 0x80: b2 = ((b2 & 0x7f) << 8) | buf[so]; so += 1
+                out.append(bytes(buf[so:so + b2]).decode("utf-8", "replace"))
+            else:
+                l = struct.unpack_from("<H", buf, so)[0]; so += 2
+                if l & 0x8000: l = ((l & 0x7fff) << 16) | struct.unpack_from("<H", buf, so)[0]; so += 2
+                out.append(bytes(buf[so:so + l * 2]).decode("utf-16le", "replace"))
+        return out
+
+    pos = 12
+    while pos + 8 <= len(ba):
+        ctype, chsz, csz = struct.unpack_from("<HHI", ba, pos)
+        if ctype == 0x0200:
+            ppos = pos + chsz
+            ts, ks = None, None
+            while ppos + 8 <= pos + csz:
+                pt, ph, ps = struct.unpack_from("<HHI", ba, ppos)
+                if pt == 0x0001:
+                    sp = read_str_pool(ba, ppos)
+                    if ts is None: ts = sp
+                    else: ks = sp
+                elif pt == 0x0201:
+                    tid, tflags, res, ecnt, estart = struct.unpack_from("<BBHII", ba, ppos + 8)
+                    for ei in range(ecnt):
+                        eoff = struct.unpack_from("<I", ba, ppos + ph + ei * 4)[0]
+                        if eoff == 0xffffffff: continue
+                        ep = ppos + estart + eoff
+                        esz, eflags, kidx = struct.unpack_from("<HHI", ba, ep)
+                        kn = ks[kidx] if ks and kidx < len(ks) else ""
+                        if not (eflags & 1) and kn in ("config_fillMainBuiltInDisplayCutout", "config_dozeAlwaysOnDisplayAvailable"):
+                            _, _, vtype, old_v = struct.unpack_from("<HBBI", ba, ep + esz)
+                            if vtype == 0x12:
+                                struct.pack_into("<I", ba, ep + esz + 4, 0x00000000)
+                                print(f"  [PASS] Patched {kn}: 0x{old_v:08x} -> 0x00000000 (false)")
+                                patched += 1
+                ppos += ps
+        pos += csz
+    return bytes(ba), patched
+
+total = 0
+with zipfile.ZipFile(apk_path, "r") as zin, zipfile.ZipFile(tmp_apk, "w") as zout:
+    for info in zin.infolist():
+        if info.filename.startswith("META-INF/"):
+            continue
+        raw = zin.read(info.filename)
+        if info.filename == "resources.arsc":
+            raw, n = patch_frt_arsc(raw)
+            total += n
+        zi = zipfile.ZipInfo(info.filename, date_time=(2009, 1, 1, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_STORED if info.filename == "resources.arsc" else info.compress_type
+        zi.external_attr = info.external_attr
+        zout.writestr(zi, raw)
+
+assert total >= 3, f"[FATAL] Expected >=3 patches in FrameworksResTarget.apk, got {total}"
+PY
+  KEYSTORE="/tmp/pchm30_frt.keystore"
+  keytool -genkeypair -v -keystore "$KEYSTORE" -storepass pchm30frt -keypass pchm30frt \
+    -alias pchm30frt -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=PCHM30, OU=ColorOS17, O=OPPO, C=CN" >/dev/null 2>&1
+  zipalign -f -p 4 "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk"
+  apksigner sign --ks "$KEYSTORE" --ks-pass pass:pchm30frt --key-pass pass:pchm30frt \
+    --ks-key-alias pchm30frt --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+    --out "$FRT_APK" "${FRT_APK%.apk}.aligned.apk"
+  apksigner verify --verbose "$FRT_APK"
+  rm -f "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk" "${FRT_APK}.idsig" "$KEYSTORE"
+  chmod 0644 "$FRT_APK"
+  echo "  [PASS] Signed & verified patched FrameworksResTarget.apk for PCHM30!"
+fi
+
+# 6.9e Clean OnePlus 13 OLED-only display features (fixes Invalid colorMode 303 crash + black border/AOD)
+#      & switch default wallpaper from 4K OnePlus 13 Dodge*VideoWallpaper -> static official ColorOS 17 default_wallpaper.webp!
+echo "=== Adapting display_features.xml for PCHM30 LCD & setting official ColorOS 17 static default wallpaper ==="
+DISP_FEAT="$WORK/merged/my_product/etc/permissions/oplus.product.display_features.xml"
+if [ -f "$DISP_FEAT" ]; then
+  cat > "$DISP_FEAT" <<'EOF_DISP_FEAT'
+<oplus-config>
+    <!-- PCHM30 LCD display features (cleaned of OnePlus 13 OLED colormode/AOD/roundcorner/heteromorphism) -->
+    <oplus-feature name="oplus.software.display.autobrightctl_animation_support"/>
+    <oplus-feature name="oplus.software.display.brightness_mode_automatic"/>
+    <oplus-feature name="oplus.software.display.ui_disable_fill_light_animation"/>
+    <oplus-feature name="oplus.software.display.eyeprotect_with_upgrade_ui"/>
+    <oplus-feature name="oplus.software.display.reduce_white_point"/>
+</oplus-config>
+EOF_DISP_FEAT
+  chmod 0644 "$DISP_FEAT"
+  echo "  [PASS] Replaced my_product/etc/permissions/oplus.product.display_features.xml with PCHM30 LCD profile"
+fi
+
+# Remove OnePlus 13 4K video live wallpaper overlay & heavy 4K video assets, point default theme map to static ColorOS 17 wallpaper
+rm -rf "$WORK/merged/my_product/overlay/com.android.wallpaper.livepicker.overlay."* \
+       "$PROD_DIR/overlay/com.android.wallpaper.livepicker.overlay."* \
+       "$WORK/merged/my_product/decouping_wallpaper/default/liveWallpaper" 2>/dev/null || true
+WP_MAP="$WORK/merged/my_product/decouping_wallpaper/default/phone_color_default_theme_maps.xml"
+if [ -f "$WP_MAP" ]; then
+  cat > "$WP_MAP" <<'EOF_WP_MAP'
+<?xml version="1.0" encoding="UTF-8"?>
+<PhoneColors>
+    <PhoneColor name="FF334661">
+        <ColorDescription>蓝色</ColorDescription>
+        <ColorDescriptionCN>蓝色</ColorDescriptionCN>
+        <DefaultWallpaper>default_wallpaper</DefaultWallpaper>
+        <DefaultWallpaperLock>default_wallpaper_lock</DefaultWallpaperLock>
+    </PhoneColor>
+    <PhoneColor name="FFFFFFFF">
+        <ColorDescription>白色</ColorDescription>
+        <ColorDescriptionCN>白色</ColorDescriptionCN>
+        <DefaultWallpaper>default_wallpaper</DefaultWallpaper>
+        <DefaultWallpaperLock>default_wallpaper_lock</DefaultWallpaperLock>
+    </PhoneColor>
+    <PhoneColor name="FF3D3D3D">
+        <ColorDescription>黑色</ColorDescription>
+        <ColorDescriptionCN>黑色</ColorDescriptionCN>
+        <DefaultWallpaper>default_wallpaper</DefaultWallpaper>
+        <DefaultWallpaperLock>default_wallpaper_lock</DefaultWallpaperLock>
+    </PhoneColor>
+    <DefaultWallpaper>default_wallpaper</DefaultWallpaper>
+    <DefaultWallpaperLock>default_wallpaper_lock</DefaultWallpaperLock>
+</PhoneColors>
+EOF_WP_MAP
+  chmod 0644 "$WP_MAP"
+  echo "  [PASS] Configured official ColorOS 17 static default_wallpaper.webp (removed incompatible 4K Dodge video wallpaper)"
+fi
+
 # 6.10 Deduplicate property_contexts / service_contexts / hwservice_contexts against frozen Android 11 vendor
 echo "=== Deduplicating SELinux property/service/hwservice contexts against frozen PCHM30 vendor ==="
 python3 - "$WORK/merged" "$ASSETS_DIR/selinux" <<'PY'
@@ -825,6 +1032,12 @@ my_mani_prop = root / "my_manifest/build.prop"
 remove_prefixes = (
     "ro.oplus.resolution",
     "ro.oplus.display.wm_size_resolution_switch.support",
+    "ro.oplus.display.screenhole",
+    "ro.oplus.display.colormode",
+    "ro.display.underscreen.lightsensor",
+    "ro.lcd.display.screen.underlightsensor",
+    "ro.oplus.lcd.display.screen.underlightsensor",
+    "ro.oplus.fusionlight",
     "ro.density.screenzoom",
     "ro.oplus.density.qhd_default",
     "ro.oplus.density.fhd_default",
@@ -1250,6 +1463,7 @@ cat >> "$FC_MERGED" <<'EOF_FC'
 /system_ext/etc/vintf/manifest/pchm30-fingerprint-bridge\.xml u:object_r:system_file:s0
 /system_ext/etc/pchm30(/.*)?                   u:object_r:system_file:s0
 /system_ext/etc/pchm30/fstab\.qcom             u:object_r:vendor_configs_file:s0
+/system_ext/etc/pchm30/FrameworksResTarget\.apk u:object_r:vendor_overlay_file:s0
 /system_ext/apex/com\.android\.vndk\.v30\.apex u:object_r:system_file:s0
 EOF_FC
 
