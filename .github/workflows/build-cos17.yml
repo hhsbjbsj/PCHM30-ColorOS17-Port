@@ -67,7 +67,7 @@ jobs:
           payload-dumper-go -h || true
           magiskboot 2>&1 | head -n 5 || true
 
-      - name: Download PCHM30 Android 17 base assets (boot-run9.img + Run10 epoll_pwait2 Image + native A17 VNDK 30 APEX)
+      - name: Download PCHM30 Android 17 base assets (boot-run9.img + Run28 A17 BPF/epoll_pwait2 Image + native A17 VNDK 30 APEX)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -75,12 +75,12 @@ jobs:
           mkdir -p /tmp/base_assets
           gh release download pchm30-a17-assets-v1 \
             -p boot-run9.img \
-            -p kernel-run10-a17.Image \
+            -p kernel-run28-a17.Image \
             -p com.android.vndk.v30.apex \
             -D /tmp/base_assets
           ls -lh /tmp/base_assets
 
-      - name: Build patched boot-cos17.img (Run10 A17 epoll_pwait2 kernel + EROFS /system + no euclid my_* overrides)
+      - name: Build patched boot-cos17.img (Run28 A17 full BPF/epoll_pwait2 kernel + EROFS /system + no euclid my_* overrides)
         run: |
           set -Eeuo pipefail
           mkdir -p /tmp/cos17_out
@@ -90,7 +90,7 @@ jobs:
             /tmp/cos17_out/boot-cos17.img \
             "${{ inputs.selinux_mode }}" \
             1 \
-            /tmp/base_assets/kernel-run10-a17.Image
+            /tmp/base_assets/kernel-run28-a17.Image
 
       - name: Build single-partition ColorOS 17 EROFS system.img (<= 5.10 GiB)
         run: |

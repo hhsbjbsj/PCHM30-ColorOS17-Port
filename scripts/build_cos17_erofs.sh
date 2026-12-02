@@ -174,7 +174,7 @@ for pat in "*KeKeMarket*" "*HeyTapMarket*" \
            "AIUnit" "*AIGC*" "*LLM*" "*OplusAI*" "*AIMemory*" "*AISearch*" "*VoiceTranslation*" "*Translate*" \
            "Instant" "Portrait" "LinktoWindows" "AONService" "Aod" "RemoteControl" "OCar" \
            "*Health*" "*OplusRead*" "*HeyTapRead*" "*QuickDeviceConnect*" "*OplusDocVault*" \
-           "*OppoCommunity*" "*OnePlusCommunity*" "*Community*" "*OplusTravel*" "*FindMyPhone*" \
+           "*OppoCommunity*" "*OnePlusCommunity*" "*Community*" "*OplusTravel*" \
            "*SmartHome*" "*HeyTapHome*" "*OplusMember*" "*OplusMall*" "*LiveWallpaper*" "*WallpaperVideo*" \
            "NewCallSdk" "Pictorial" "UMS" "MSPService" "dmp" "OPSynergy" "ColorDirectService" \
            "SceneService" "AccessoryFramework" "StdSP" "AssistantScreen"; do
@@ -488,8 +488,10 @@ else:
     print("  [INFO] No matching movz w1,#0x80x0000 writers found in ColorOS 17 surfaceflinger (will verify on hardware)")
 PY
 
-# 6.9 Pattern-patch /system/framework/oplus-services.jar charging notifycode (-1 -> 0) if present
-echo "=== Checking /system/framework/oplus-services.jar for OplusBatteryServiceFeature charging fix ==="
+# 6.9 Pattern-patch /system/framework/oplus-services.jar:
+#   (a) OplusBatteryServiceFeature charging notifycode (-1 -> 0)
+#   (b) OplusEngineerFwService.getEngineerService waitForService -> checkService (fixes 70s WDT hang on A11 vendor!)
+echo "=== Patching /system/framework/oplus-services.jar (charging fix + OplusEngineerFwService non-blocking HAL lookup) ==="
 if [ -f "$SYS_DIR/framework/oplus-services.jar" ]; then
   python3 - "$SYS_DIR/framework/oplus-services.jar" <<'PY'
 import hashlib, struct, sys, zipfile, zlib
@@ -517,14 +519,35 @@ def patch_dex(dex_bytes: bytes) -> tuple[bytes, int]:
         _, p = uleb(soff)
         return bytes(buf[p:buf.find(b"\x00", p)]).decode("utf-8", "replace")
     def get_type(idx): return get_str(struct.unpack_from("<I", buf, type_ids_off + idx * 4)[0])
-    def get_method(idx):
-        _, _, nm = struct.unpack_from("<HHI", buf, method_ids_off + idx * 8)
-        return get_str(nm)
+    def get_method_info(idx):
+        cidx, pidx, nm = struct.unpack_from("<HHI", buf, method_ids_off + idx * 8)
+        return get_type(cidx), get_str(nm), pidx
+
+    check_mid = None
+    wait_mids = set()
+    for mid in range(method_ids_size):
+        mc, mn, mp = get_method_info(mid)
+        if mc == "Landroid/os/ServiceManager;":
+            if mn == "checkService":
+                check_mid = (mid, mp)
+            elif mn in ("waitForService", "waitForDeclaredService"):
+                wait_mids.add((mid, mp))
+    valid_wait_mids = set()
+    if check_mid is not None:
+        for wm, wp in wait_mids:
+            if wp == check_mid[1]:
+                valid_wait_mids.add(wm)
 
     patched = 0
     for ci in range(class_defs_size):
         c_idx, _, _, _, _, _, cdata_off, _ = struct.unpack_from("<IIIIIIII", buf, class_defs_off + ci * 32)
-        if get_type(c_idx) != "Lcom/android/server/OplusBatteryServiceFeature;" or not cdata_off:
+        if not cdata_off:
+            continue
+        cname = get_type(c_idx)
+        if cname not in (
+            "Lcom/android/server/OplusBatteryServiceFeature;",
+            "Lcom/android/server/engineering/OplusEngineerFwService;",
+        ):
             continue
         pos = cdata_off
         sf_cnt, pos = uleb(pos); if_cnt, pos = uleb(pos); dm_cnt, pos = uleb(pos); vm_cnt, pos = uleb(pos)
@@ -534,16 +557,29 @@ def patch_dex(dex_bytes: bytes) -> tuple[bytes, int]:
             for _ in range(cnt):
                 diff, pos = uleb(pos); mid += diff
                 _, pos = uleb(pos); code_off, pos = uleb(pos)
-                mname = get_method(mid)
-                if mname in ("getPsyBatteryNotify", "getPsyOtgOnline") and code_off:
-                    insns_size = struct.unpack_from("<I", buf, code_off + 12)[0]
-                    insns_off = code_off + 16
+                if not code_off:
+                    continue
+                _, mname, _ = get_method_info(mid)
+                insns_size = struct.unpack_from("<I", buf, code_off + 12)[0]
+                insns_off = code_off + 16
+                if cname == "Lcom/android/server/OplusBatteryServiceFeature;" and mname in ("getPsyBatteryNotify", "getPsyOtgOnline"):
                     region = buf[insns_off:insns_off + insns_size * 2]
                     idx = region.find(bytes.fromhex("12f00f00"))
                     if idx != -1:
                         buf[insns_off + idx:insns_off + idx + 2] = bytes.fromhex("1200")
                         print(f"  [PASS] Patched OplusBatteryServiceFeature.{mname} fallback -1 -> 0 @ 0x{insns_off+idx:x}")
                         patched += 1
+                elif cname == "Lcom/android/server/engineering/OplusEngineerFwService;" and mname == "getEngineerService" and check_mid is not None:
+                    k = 0
+                    while k + 1 < insns_size:
+                        op = buf[insns_off + k * 2]
+                        if op in (0x71, 0x77):
+                            ref = struct.unpack_from("<H", buf, insns_off + (k + 1) * 2)[0]
+                            if ref in valid_wait_mids:
+                                struct.pack_into("<H", buf, insns_off + (k + 1) * 2, check_mid[0])
+                                print(f"  [PASS] Patched OplusEngineerFwService.getEngineerService insn={k}: waitForService -> checkService")
+                                patched += 1
+                        k += 1
     if patched:
         buf[12:32] = hashlib.sha1(buf[32:]).digest()
         struct.pack_into("<I", buf, 8, zlib.adler32(buf[12:]) & 0xFFFFFFFF)
@@ -553,7 +589,7 @@ total_patched = 0
 with zipfile.ZipFile(jar_path, "r") as zin, zipfile.ZipFile(tmp_jar, "w") as zout:
     for info in zin.infolist():
         raw = zin.read(info.filename)
-        if info.filename.endswith(".dex") and b"OplusBatteryServiceFeature" in raw:
+        if info.filename.endswith(".dex") and (b"OplusBatteryServiceFeature" in raw or b"OplusEngineerFwService" in raw):
             raw, p = patch_dex(raw)
             total_patched += p
         zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
@@ -561,17 +597,132 @@ with zipfile.ZipFile(jar_path, "r") as zin, zipfile.ZipFile(tmp_jar, "w") as zou
         zi.external_attr = info.external_attr
         zout.writestr(zi, raw)
 
-if total_patched >= 1:
-    tmp_jar.replace(jar_path)
-    jar_path.chmod(0o644)
-    print(f"  [PASS] Patched oplus-services.jar ({total_patched} methods)")
-else:
-    tmp_jar.unlink(missing_ok=True)
-    print("  [INFO] OplusBatteryServiceFeature pattern not matched in COS17 oplus-services.jar (will verify on hardware)")
+assert total_patched >= 3, f"[FATAL] Expected >=3 patches in oplus-services.jar (2 battery + 1 engineer), got {total_patched}"
+tmp_jar.replace(jar_path)
+jar_path.chmod(0o644)
+print(f"  [PASS] Patched oplus-services.jar ({total_patched} patches applied)")
 PY
   rm -f "$SYS_DIR/framework/oplus-services.jar.fsv_meta" \
         "$SYS_DIR/framework/oat/arm64/oplus-services."* \
         "$SYS_DIR/bin/surfaceflinger.fsv_meta" 2>/dev/null || true
+fi
+
+# 6.9b Patch OplusWifiResource.apk RRO (config_wifiChannelUtilizationOverrideEnabled=true)
+# Fixes WifiChannelUtilization.refreshChannelStatsAndChannelUtilization NPE on Android 11 Wi-Fi HAL!
+echo "=== Patching OplusWifiResource.apk (config_wifiChannelUtilizationOverrideEnabled -> true) ==="
+WIFI_RRO="$SYSEXT_DIR/overlay/OplusWifiResource.apk"
+if [ -f "$WIFI_RRO" ]; then
+  python3 - "$WIFI_RRO" <<'PY'
+import struct, sys, zipfile
+from pathlib import Path
+
+apk_path = Path(sys.argv[1])
+tmp_apk = apk_path.with_suffix(".unaligned.apk")
+
+def patch_arsc(d: bytes) -> tuple[bytes, int]:
+    ba = bytearray(d)
+    def read_str_pool(buf, off):
+        _, hsz, sz, scnt, _, flags, sstart, _ = struct.unpack_from("<HHIIIIII", buf, off)
+        utf8 = bool(flags & (1 << 8))
+        out = []
+        for i in range(scnt):
+            so = off + sstart + struct.unpack_from("<I", buf, off + hsz + i * 4)[0]
+            if utf8:
+                b = buf[so]; so += 1
+                if b & 0x80: so += 1
+                b2 = buf[so]; so += 1
+                if b2 & 0x80: b2 = ((b2 & 0x7f) << 8) | buf[so]; so += 1
+                out.append(bytes(buf[so:so + b2]).decode("utf-8", "replace"))
+            else:
+                l = struct.unpack_from("<H", buf, so)[0]; so += 2
+                if l & 0x8000: l = ((l & 0x7fff) << 16) | struct.unpack_from("<H", buf, so)[0]; so += 2
+                out.append(bytes(buf[so:so + l * 2]).decode("utf-16le", "replace"))
+        return out
+
+    patched = 0
+    pos = 12
+    while pos + 8 <= len(ba):
+        ctype, chsz, csz = struct.unpack_from("<HHI", ba, pos)
+        if ctype == 0x0200:
+            ppos = pos + chsz
+            type_strings = None
+            key_strings = None
+            while ppos + 8 <= pos + csz:
+                pt, ph, ps = struct.unpack_from("<HHI", ba, ppos)
+                if pt == 0x0001:
+                    s = read_str_pool(ba, ppos)
+                    if type_strings is None: type_strings = s
+                    else: key_strings = s
+                elif pt == 0x0201:
+                    tid, tflags, res, ecnt, estart = struct.unpack_from("<BBHII", ba, ppos + 8)
+                    is_off16 = bool(tflags & 0x02)
+                    is_sparse = bool(tflags & 0x01)
+                    for ei in range(ecnt):
+                        if is_sparse:
+                            _, eoff = struct.unpack_from("<HH", ba, ppos + ph + ei * 4)
+                            eoff *= 4
+                        elif is_off16:
+                            eoff = struct.unpack_from("<H", ba, ppos + ph + ei * 2)[0]
+                            if eoff == 0xffff: continue
+                            eoff *= 4
+                        else:
+                            eoff = struct.unpack_from("<I", ba, ppos + ph + ei * 4)[0]
+                            if eoff == 0xffffffff: continue
+                        ep = ppos + estart + eoff
+                        if ep + 8 > len(ba): continue
+                        w0, w1 = struct.unpack_from("<HH", ba, ep)
+                        if w1 & 0x0008:
+                            key_idx = w0
+                            vtype = (w1 >> 8) & 0xff
+                            voff = ep + 4
+                        else:
+                            esz = w0
+                            key_idx = struct.unpack_from("<I", ba, ep + 4)[0]
+                            if ep + esz + 8 > len(ba): continue
+                            _, _, vtype, _ = struct.unpack_from("<HBBI", ba, ep + esz)
+                            voff = ep + esz + 4
+                        kname = key_strings[key_idx] if key_strings and key_idx < len(key_strings) else ""
+                        if kname == "config_wifiChannelUtilizationOverrideEnabled" and vtype == 0x12:
+                            old_val = struct.unpack_from("<I", ba, voff)[0]
+                            struct.pack_into("<I", ba, voff, 0xffffffff)
+                            print(f"  [PASS] Patched {kname}: 0x{old_val:08x} -> 0xffffffff @ arsc_off=0x{voff:x}")
+                            patched += 1
+                ppos += ps
+        pos += csz
+    return bytes(ba), patched
+
+total = 0
+with zipfile.ZipFile(apk_path, "r") as zin, zipfile.ZipFile(tmp_apk, "w") as zout:
+    for info in zin.infolist():
+        if info.filename.startswith("META-INF/"):
+            continue
+        raw = zin.read(info.filename)
+        if info.filename == "resources.arsc":
+            raw, n = patch_arsc(raw)
+            total += n
+        zi = zipfile.ZipInfo(info.filename, date_time=(2009, 1, 1, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_STORED if info.filename == "resources.arsc" else info.compress_type
+        zi.external_attr = info.external_attr
+        zout.writestr(zi, raw)
+
+assert total >= 1, "[FATAL] Failed to locate config_wifiChannelUtilizationOverrideEnabled in OplusWifiResource.apk!"
+PY
+  KEYSTORE="/tmp/pchm30_rro.keystore"
+  if [ ! -f "$KEYSTORE" ]; then
+    keytool -genkeypair -v -keystore "$KEYSTORE" -storepass pchm30rro -keypass pchm30rro \
+      -alias pchm30rro -keyalg RSA -keysize 2048 -validity 10000 \
+      -dname "CN=PCHM30, OU=ColorOS17, O=OPPO, C=CN" >/dev/null 2>&1
+  fi
+  zipalign -f -p 4 "${WIFI_RRO%.apk}.unaligned.apk" "${WIFI_RRO%.apk}.aligned.apk"
+  apksigner sign --ks "$KEYSTORE" --ks-pass pass:pchm30rro --key-pass pass:pchm30rro \
+    --ks-key-alias pchm30rro --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+    --out "$WIFI_RRO" "${WIFI_RRO%.apk}.aligned.apk"
+  apksigner verify --verbose "$WIFI_RRO"
+  rm -f "${WIFI_RRO%.apk}.unaligned.apk" "${WIFI_RRO%.apk}.aligned.apk" "${WIFI_RRO}.idsig" "${WIFI_RRO}.fsv_meta" "$KEYSTORE"
+  chmod 0644 "$WIFI_RRO"
+  echo "  [PASS] Signed & verified patched OplusWifiResource.apk!"
+else
+  echo "  [WARN] $WIFI_RRO not found!"
 fi
 
 # 6.10 Deduplicate property_contexts / service_contexts / hwservice_contexts against frozen Android 11 vendor
