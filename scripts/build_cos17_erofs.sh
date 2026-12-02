@@ -149,7 +149,7 @@ while IFS= read -r -d '' ddir; do
     [ -e "$appdir" ] || continue
     bname="$(basename "$appdir")"
     case "$bname" in
-      *FileManager*|*MyFiles*|*Clock*|*AlarmClock*|*Calculator*|*SoundRecorder*|*Recorder*|*Note*|*Weather*|*Compass*|*Calendar*|*Music*)
+      *FileManager*|*MyFiles*|*Clock*|*AlarmClock*|*Calculator*|*SoundRecorder*|*Recorder*|*Note*|*Weather*|*Compass*|*Calendar*)
         echo "  [KEEP del-app utility] $appdir"
         ;;
       *)
@@ -950,6 +950,75 @@ EOF_WP_MAP
   chmod 0644 "$WP_MAP"
   echo "  [PASS] Configured official ColorOS 17 static default_wallpaper.webp (removed incompatible 4K Dodge video wallpaper)"
 fi
+
+# 6.9f Patch /system_ext/lib64/libavenhancements.so & /system_ext/lib/libavenhancements.so:
+#      ExtendedACodec::setupOmxVpp() crashes with SIGSEGV inside LWOmxNode::freeNode() on PCHM30's Android 11
+#      OMX media.codec HAL whenever any app (e.g. Bilibili) configures hardware video decoding (OMX.qcom.video.decoder.*).
+#      Stubbing setupOmxVpp() -> return 0 cleanly skips incompatible QTI VPP while keeping full hardware OMX video decoding!
+echo "=== Patching libavenhancements.so (64-bit & 32-bit) ExtendedACodec::setupOmxVpp (fixes hardware video decode SIGSEGV) ==="
+python3 - "$SYSEXT_DIR/lib64/libavenhancements.so" "$SYSEXT_DIR/lib/libavenhancements.so" <<'PY'
+import os, struct, sys
+
+SYM = "_ZN7android14ExtendedACodec11setupOmxVppERKNS_2spINS_8AMessageEEE"
+
+def patch_elf64(path):
+    assert os.path.isfile(path), f"[FATAL] Missing {path}"
+    d = bytearray(open(path, "rb").read())
+    e_shoff = struct.unpack_from("<Q", d, 40)[0]
+    e_shentsize, e_shnum = struct.unpack_from("<HH", d, 58)
+    shs = [struct.unpack_from("<IIQQQQIIQQ", d, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+    for sh in shs:
+        if sh[1] in (2, 11):
+            sym_off, sym_sz, sym_link, sym_ent = sh[4], sh[5], sh[6], sh[9]
+            str_off = shs[sym_link][4]
+            for off in range(sym_off, sym_off + sym_sz, sym_ent):
+                st_name, st_info, st_other, st_shndx, st_val, st_size = struct.unpack_from("<IBBHQQ", d, off)
+                end = d.find(b"\x00", str_off + st_name)
+                name = d[str_off + st_name:end].decode("ascii", "ignore")
+                if name == SYM and st_val > 0:
+                    s = shs[st_shndx]
+                    foff = s[4] + (st_val - s[3])
+                    d[foff:foff + 8] = struct.pack("<II", 0x52800000, 0xd65f03c0)  # mov w0, #0; ret
+                    open(path, "wb").write(d)
+                    print(f"  [PASS] Patched 64-bit {path} {SYM} @ va=0x{st_val:x} foff=0x{foff:x} -> mov w0,#0; ret")
+                    return
+    raise RuntimeError(f"[FATAL] Symbol {SYM} not found in {path}")
+
+def patch_elf32(path):
+    if not os.path.isfile(path):
+        print(f"  [WARN] 32-bit {path} not present, skipping")
+        return
+    d = bytearray(open(path, "rb").read())
+    e_shoff = struct.unpack_from("<I", d, 32)[0]
+    e_shentsize, e_shnum = struct.unpack_from("<HH", d, 46)
+    shs = [struct.unpack_from("<IIIIIIIIII", d, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+    for sh in shs:
+        if sh[1] in (2, 11):
+            sym_off, sym_sz, sym_link, sym_ent = sh[4], sh[5], sh[6], sh[9]
+            str_off = shs[sym_link][4]
+            for off in range(sym_off, sym_off + sym_sz, sym_ent):
+                st_name, st_val, st_size, st_info, st_other, st_shndx = struct.unpack_from("<IIIBBH", d, off)
+                end = d.find(b"\x00", str_off + st_name)
+                name = d[str_off + st_name:end].decode("ascii", "ignore")
+                if name == SYM and st_val > 0:
+                    is_thumb = bool(st_val & 1)
+                    va = st_val & ~1
+                    s = shs[st_shndx]
+                    foff = s[4] + (va - s[3])
+                    if is_thumb:
+                        d[foff:foff + 4] = struct.pack("<HH", 0x2000, 0x4770)  # movs r0, #0; bx lr
+                    else:
+                        d[foff:foff + 8] = struct.pack("<II", 0xe3a00000, 0xe12fff1e)  # mov r0, #0; bx lr
+                    open(path, "wb").write(d)
+                    print(f"  [PASS] Patched 32-bit {path} {SYM} @ va=0x{va:x} foff=0x{foff:x} thumb={is_thumb}")
+                    return
+    raise RuntimeError(f"[FATAL] Symbol {SYM} not found in {path}")
+
+patch_elf64(sys.argv[1])
+patch_elf32(sys.argv[2])
+PY
+chmod 0644 "$SYSEXT_DIR/lib64/libavenhancements.so" 2>/dev/null || true
+chmod 0644 "$SYSEXT_DIR/lib/libavenhancements.so" 2>/dev/null || true
 
 # 6.10 Deduplicate property_contexts / service_contexts / hwservice_contexts against frozen Android 11 vendor
 echo "=== Deduplicating SELinux property/service/hwservice contexts against frozen PCHM30 vendor ==="
