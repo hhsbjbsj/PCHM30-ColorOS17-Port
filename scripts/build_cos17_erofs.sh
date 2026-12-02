@@ -1370,6 +1370,8 @@ merged_kv["persist.sys.display.user_density"] = "280"
 merged_kv["persist.sys.saupwk_test"] = "1"
 merged_kv["persist.sys.saupwk_en"] = "0"
 merged_kv["persist.sys.pkwallet.support"] = "false"
+merged_kv["persist.traced.enable"] = "0"
+merged_kv["persist.sys.midasd.enable"] = "0"
 
 prod_identity = {
     "ro.product.brand": "OPPO",
