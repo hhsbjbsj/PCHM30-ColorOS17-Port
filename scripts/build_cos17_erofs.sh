@@ -1614,6 +1614,22 @@ cat >> "$FC_MERGED" <<'EOF_FC'
 /system_ext/apex/com\.android\.vndk\.v30\.apex u:object_r:system_file:s0
 EOF_FC
 
+# Hard gate: ensure system_ext_file_contexts & product_file_contexts were NOT silently skipped (prevents warm-reboot audioserver/AudioService watchdog loop!)
+for req_fc in \
+  "$SYS_DIR/etc/selinux/plat_file_contexts" \
+  "$SYSEXT_DIR/etc/selinux/system_ext_file_contexts" \
+  "$PROD_DIR/etc/selinux/product_file_contexts"; do
+  if [ ! -s "$req_fc" ]; then
+    echo "[FATAL] Missing or empty required file_contexts: $req_fc" >&2
+    exit 1
+  fi
+done
+if ! grep -q "atlasservice_exec" "$FC_MERGED" || ! grep -q "mmlistservice_exec" "$FC_MERGED"; then
+  echo "[FATAL] merged_file_contexts is missing atlasservice_exec / mmlistservice_exec!" >&2
+  exit 1
+fi
+echo "  [PASS] Verified merged_file_contexts contains plat + system_ext + product rules ($(wc -l < "$FC_MERGED") lines)"
+
 SYS_IMG="$OUT_DIR/system-cos17-erofs.img"
 pack_erofs() {
   rm -f "$SYS_IMG"
