@@ -951,6 +951,36 @@ EOF_WP_MAP
   echo "  [PASS] Configured official ColorOS 17 static default_wallpaper.webp (removed incompatible 4K Dodge video wallpaper)"
 fi
 
+# 6.9e2 Enable OplusBootReg lightweight GuidePage flow (com.oplus.bootreg.light_os_func)
+#       Fixes GuidePage.onStop() -> GuideVideoView.releaseExoPlayer() ExoPlayer release timeout
+#       triggering onPlayerError() -> startVideo() -> ViewGroup.addView() IllegalStateException crash loop
+#       on clean-wipe first boot on SM6125. Scoped ONLY to com.coloros.bootreg (uses Lottie instead of ExoPlayer).
+echo "=== Enabling OplusBootReg lightweight GuidePage flow (fixes clean-wipe Setup Wizard crash) ==="
+BOOTREG_FEAT="$WORK/merged/my_product/etc/extension/feature_com.oplus.bootreg.xml"
+mkdir -p "$(dirname "$BOOTREG_FEAT")"
+python3 - "$BOOTREG_FEAT" <<'PY'
+import pathlib, sys, xml.etree.ElementTree as ET
+p = pathlib.Path(sys.argv[1])
+if p.exists():
+    txt = p.read_text(encoding="utf-8")
+else:
+    txt = '<?xml version="1.0" encoding="utf-8"?>\n\n<extend_features>\n</extend_features>\n'
+if 'com.oplus.bootreg.light_os_func' not in txt:
+    assert '</extend_features>' in txt, f"Unexpected XML structure in {p}"
+    txt = txt.replace(
+        '</extend_features>',
+        '    <app_feature name="com.oplus.bootreg.light_os_func"/>\n</extend_features>',
+        1,
+    )
+    p.write_text(txt, encoding="utf-8", newline="\n")
+# Verify well-formed XML and feature presence
+root = ET.fromstring(p.read_text(encoding="utf-8"))
+names = [el.attrib.get("name") for el in root.findall("app_feature")]
+assert "com.oplus.bootreg.light_os_func" in names, f"Missing light_os_func in {names}"
+print(f"  [PASS] {p}: features={names}")
+PY
+chmod 0644 "$BOOTREG_FEAT"
+
 # 6.9f Patch /system_ext/lib64/libavenhancements.so & /system_ext/lib/libavenhancements.so:
 #      ExtendedACodec::setupOmxVpp() crashes with SIGSEGV inside LWOmxNode::freeNode() on PCHM30's Android 11
 #      OMX media.codec HAL whenever any app (e.g. Bilibili) configures hardware video decoding (OMX.qcom.video.decoder.*).
