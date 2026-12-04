@@ -1020,6 +1020,33 @@ PY
 chmod 0644 "$SYSEXT_DIR/lib64/libavenhancements.so" 2>/dev/null || true
 chmod 0644 "$SYSEXT_DIR/lib/libavenhancements.so" 2>/dev/null || true
 
+# 6.9g Fix Wi-Fi Hotspot / Tethering auto-off on Linux 4.14 (/system/bin/netd posix_spawnattr_setflags)
+# Android 17 netd passes POSIX_SPAWN_CLOEXEC_DEFAULT (0x100) | POSIX_SPAWN_USEVFORK (0x40) = 0x140 when
+# spawning /system/bin/dnsmasq. Bionic ApplyAttrs() implements 0x100 via close_range(3, ~0U, CLOSE_RANGE_CLOEXEC)
+# (Linux 5.11 syscall #436), which returns -ENOSYS on Linux 4.14 and makes the child _exit(127) before execve(dnsmasq).
+# Strip 0x100 (0x140 -> 0x40); netd already creates its own pipes/sockets with O_CLOEXEC.
+echo "=== Patching /system/bin/netd posix_spawnattr_setflags (0x140 -> 0x40, fixes Wi-Fi Hotspot on Linux 4.14) ==="
+python3 - "$SYS_DIR/bin/netd" <<'PY_NETD'
+import pathlib, struct, sys
+p = pathlib.Path(sys.argv[1])
+buf = bytearray(p.read_bytes())
+hits = []
+for off in range(4, len(buf) - 12, 4):
+    if struct.unpack_from("<I", buf, off)[0] == 0x52802801:  # mov w1, #0x140
+        prev_i = struct.unpack_from("<I", buf, off - 4)[0]
+        next_i = struct.unpack_from("<I", buf, off + 4)[0]
+        next2_i = struct.unpack_from("<I", buf, off + 8)[0]
+        # add x0, sp, #imm  &&  bl posix_spawnattr_setflags  &&  cbz w0, ...
+        if (prev_i & 0xFFC003FF) == 0x910003E0 and (next_i & 0xFC000000) == 0x94000000 and (next2_i & 0xFF00001F) == 0x34000000:
+            hits.append(off)
+assert len(hits) == 1, f"[FATAL] Expected 1 netd posix_spawnattr_setflags(0x140) site, found {[hex(x) for x in hits]}"
+off = hits[0]
+struct.pack_into("<I", buf, off, 0x52800801)  # mov w1, #0x40
+p.write_bytes(buf)
+print(f"  [PASS] Patched /system/bin/netd @ 0x{off:x}: mov w1, #0x140 -> mov w1, #0x40 (fixes dnsmasq/Hotspot)")
+PY_NETD
+chmod 0755 "$SYS_DIR/bin/netd"
+
 # 6.10 Deduplicate property_contexts / service_contexts / hwservice_contexts against frozen Android 11 vendor
 echo "=== Deduplicating SELinux property/service/hwservice contexts against frozen PCHM30 vendor ==="
 python3 - "$WORK/merged" "$ASSETS_DIR/selinux" <<'PY'
