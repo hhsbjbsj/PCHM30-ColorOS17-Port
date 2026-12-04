@@ -1,9 +1,27 @@
-# PCHM30 power optimization:
-# 1. Disable Perfetto traced crash-loop (eliminates 5s flags_health_check audit storm & CPU wakeups)
-# 2. Disable OPPO midasd telemetry daemon (eliminates 1s polling of nonexistent ICharger/default AIDL HAL)
+# PCHM30 lossless performance & power optimization (baked directly into ROM, no KSU module needed):
+# 1. Disable Perfetto traced crash-loop & OPPO midasd telemetry daemon
+# 2. Lock native 60Hz LCD (disable nonexistent OnePlus 13 Pixelworks chip & fake software 20/30Hz VRR)
+# 3. Disable missing OnePlus 13 horae thermal daemon polling (PCHM30 uses stock QTI thermal@2.0)
+# 4. Enable USAP pool for faster app cold launch
+# 5. Tune SM6125 CPU idle floor to 300MHz, responsive schedutil ramp-down, and balanced 8GB RAM ZRAM swappiness
+on post-fs-data
+    setprop persist.oplus.display.pixelworks 0
+    setprop persist.oplus.display.vrr 0
+    setprop persist.oplus.display.vrr.adfr 0
+    setprop persist.oplus.display.vrr.pdfr 0
+    setprop sys.display.vrr.vote.support 0
+    setprop persist.sys.horae.enable 0
+    setprop sys.usap.enable true
+
 on boot
     setprop persist.traced.enable 0
     setprop persist.sys.midasd.enable 0
+    setprop persist.sys.horae.enable 0
+    setprop persist.oplus.display.pixelworks 0
+    setprop persist.oplus.display.vrr 0
+    setprop persist.oplus.display.vrr.adfr 0
+    setprop persist.oplus.display.vrr.pdfr 0
+    setprop sys.display.vrr.vote.support 0
     stop traced
     stop traced_probes
     stop midasd
@@ -11,6 +29,17 @@ on boot
 on property:sys.boot_completed=1
     setprop persist.traced.enable 0
     setprop persist.sys.midasd.enable 0
+    setprop persist.sys.horae.enable 0
     stop traced
     stop traced_probes
     stop midasd
+    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 300000
+    write /sys/devices/system/cpu/cpu4/cpufreq/scaling_min_freq 300000
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/up_rate_limit_us 500
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/up_rate_limit_us 500
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/down_rate_limit_us 10000
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/down_rate_limit_us 10000
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/hispeed_load 80
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/hispeed_load 80
+    write /proc/sys/vm/swappiness 80
+    write /proc/sys/vm/vfs_cache_pressure 60

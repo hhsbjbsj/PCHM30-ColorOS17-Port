@@ -1429,6 +1429,15 @@ merged_kv["persist.sys.saupwk_en"] = "0"
 merged_kv["persist.sys.pkwallet.support"] = "false"
 merged_kv["persist.traced.enable"] = "0"
 merged_kv["persist.sys.midasd.enable"] = "0"
+merged_kv["persist.oplus.display.pixelworks"] = "0"
+merged_kv["persist.oplus.display.vrr"] = "0"
+merged_kv["persist.oplus.display.vrr.adfr"] = "0"
+merged_kv["persist.oplus.display.vrr.pdfr"] = "0"
+merged_kv["sys.display.vrr.vote.support"] = "0"
+merged_kv["ro.surface_flinger.enable_frame_rate_override"] = "false"
+merged_kv["persist.sys.horae.enable"] = "0"
+merged_kv["dalvik.vm.usap_pool_enabled"] = "true"
+merged_kv["sys.usap.enable"] = "true"
 
 prod_identity = {
     "ro.product.brand": "OPPO",
@@ -1454,6 +1463,21 @@ forbidden = ("ro.vendor.api_level", "ro.product.first_api_level", "ro.vendor.gpu
 for fk in forbidden:
     assert fk not in merged_kv and fk not in prod_identity, f"[FATAL] Forbidden donor property leaked: {fk}"
 
+# Strip conflicting donor VRR/Pixelworks/Horae/USAP props so native 60Hz & USAP always take effect
+conflict_keys = (
+    "persist.oplus.display.pixelworks",
+    "persist.oplus.display.vrr",
+    "persist.oplus.display.vrr.adfr",
+    "persist.oplus.display.vrr.pdfr",
+    "sys.display.vrr.vote.support",
+    "ro.surface_flinger.enable_frame_rate_override",
+    "persist.sys.horae.enable",
+    "dalvik.vm.usap_pool_enabled",
+    "sys.usap.enable",
+)
+for other_bp in root.rglob("build.prop"):
+    if other_bp.is_file() and not other_bp.is_symlink() and other_bp != prod_prop:
+        patch_prop_file(other_bp, overrides={}, strip_list=conflict_keys)
 patch_prop_file(prod_prop, overrides={**prod_identity, **merged_kv}, strip_list=())
 print(f"  [PASS] Merged {len(merged_kv)} allowlisted /my_* properties + OPPO PCHM30 identity into {prod_prop.relative_to(root)}")
 PY
