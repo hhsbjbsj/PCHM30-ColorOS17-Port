@@ -1,9 +1,8 @@
-# PCHM30 lossless performance & power optimization (baked directly into ROM, no KSU module needed):
-# 1. Disable Perfetto traced crash-loop & OPPO midasd telemetry daemon
-# 2. Lock native 60Hz LCD (disable nonexistent OnePlus 13 Pixelworks chip & fake software 20/30Hz VRR)
-# 3. Disable missing OnePlus 13 horae thermal daemon polling (PCHM30 uses stock QTI thermal@2.0)
-# 4. Enable USAP pool for faster app cold launch
-# 5. Tune SM6125 CPU idle floor to 300MHz, responsive schedutil ramp-down, and balanced 8GB RAM ZRAM swappiness
+# PCHM30 v6 lossless performance, stability & bugfix tuning (baked natively into ROM, no KSU module needed):
+# 1. Bug #1 (Via download lag): SM6125 EAS big-core migration + touch input_boost + disable nandswap/Athena storm + I/O tuning
+# 2. Bug #2 (Music + Game crash): Standard 1MB thread stack (no -Xss3M) + AAudio MMAP=1 + no Spatializer
+# 3. Bug #3 (Black wallpaper): Hardware GLES/SF flags + disable unsupported 10-bit UHDR/LocalHDR & buggy wallpaper scale anim
+# 4. Native 60Hz LCD lock (no fake 20/30Hz VRR / Pixelworks / Horae / Traced / Midasd) + 300MHz standby power floor + USAP
 on post-fs-data
     setprop persist.oplus.display.pixelworks 0
     setprop persist.oplus.display.vrr 0
@@ -12,6 +11,21 @@ on post-fs-data
     setprop sys.display.vrr.vote.support 0
     setprop persist.sys.horae.enable 0
     setprop sys.usap.enable true
+    setprop persist.sys.oplus.nandswap false
+    setprop persist.sys.oplus.nandswap.condition false
+    setprop persist.sys.oplus.hybridswap_app_memcg false
+    setprop persist.sys.oplus.hybridswap_app_uid_memcg false
+    setprop persist.sys.force_sw_gles 0
+    setprop debug.sf.hw 1
+    setprop debug.egl.hw 1
+    setprop persist.sys.feature.uhdr.support false
+    setprop persist.sys.feature.localhdr_version 0
+    setprop persist.sys.feature.hdr_vision_app 0
+    setprop persist.sys.feature.dolby_vision 0
+    setprop persist.sys.feature.dolby_vision_app 0
+    setprop persist.sys.wallpaperanimation.enable false
+    setprop aaudio.mmap_policy 1
+    setprop aaudio.mmap_exclusive_policy 1
 
 on boot
     setprop persist.traced.enable 0
@@ -22,6 +36,19 @@ on boot
     setprop persist.oplus.display.vrr.adfr 0
     setprop persist.oplus.display.vrr.pdfr 0
     setprop sys.display.vrr.vote.support 0
+    setprop persist.sys.oplus.nandswap false
+    setprop persist.sys.oplus.hybridswap_app_memcg false
+    setprop persist.sys.force_sw_gles 0
+    setprop debug.sf.hw 1
+    setprop debug.egl.hw 1
+    setprop persist.sys.feature.uhdr.support false
+    setprop persist.sys.feature.localhdr_version 0
+    setprop persist.sys.feature.hdr_vision_app 0
+    setprop persist.sys.feature.dolby_vision 0
+    setprop persist.sys.feature.dolby_vision_app 0
+    setprop persist.sys.wallpaperanimation.enable false
+    setprop aaudio.mmap_policy 1
+    setprop aaudio.mmap_exclusive_policy 1
     stop traced
     stop traced_probes
     stop midasd
@@ -30,16 +57,55 @@ on property:sys.boot_completed=1
     setprop persist.traced.enable 0
     setprop persist.sys.midasd.enable 0
     setprop persist.sys.horae.enable 0
+    setprop sys.display.vrr.vote.support 0
+    setprop persist.sys.oplus.nandswap false
+    setprop persist.sys.oplus.hybridswap_app_memcg false
+    setprop persist.sys.force_sw_gles 0
+    setprop debug.sf.hw 1
+    setprop debug.egl.hw 1
+    setprop persist.sys.feature.uhdr.support false
+    setprop persist.sys.feature.localhdr_version 0
+    setprop persist.sys.feature.hdr_vision_app 0
+    setprop persist.sys.feature.dolby_vision 0
+    setprop persist.sys.feature.dolby_vision_app 0
+    setprop persist.sys.wallpaperanimation.enable false
+    setprop aaudio.mmap_policy 1
+    setprop aaudio.mmap_exclusive_policy 1
     stop traced
     stop traced_probes
     stop midasd
+    # SM6125 EAS big-core migration (lower downmigrate BEFORE upmigrate!)
+    write /proc/sys/kernel/sched_downmigrate 45
+    write /proc/sys/kernel/sched_upmigrate 60
+    write /proc/sys/kernel/sched_group_downmigrate 50
+    write /proc/sys/kernel/sched_group_upmigrate 70
+    # SM6125 touch input boost (replaces missing OnePlus 13 IPerformance HAL!)
+    write /sys/module/cpu_boost/parameters/sched_boost_on_input 1
+    write /sys/module/cpu_boost/parameters/input_boost_freq "0:1324800 4:1401600"
+    write /sys/module/cpu_boost/parameters/input_boost_ms 100
+    # Schedutil responsiveness + 300MHz standby power floor
     write /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 300000
     write /sys/devices/system/cpu/cpu4/cpufreq/scaling_min_freq 300000
     write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/up_rate_limit_us 500
     write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/up_rate_limit_us 500
-    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/down_rate_limit_us 10000
-    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/down_rate_limit_us 10000
-    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/hispeed_load 80
-    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/hispeed_load 80
-    write /proc/sys/vm/swappiness 80
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/down_rate_limit_us 20000
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/down_rate_limit_us 25000
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/hispeed_load 75
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/hispeed_load 65
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/hispeed_freq 1516800
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/hispeed_freq 1804800
+    write /sys/devices/system/cpu/cpu0/cpufreq/schedutil/pl 1
+    write /sys/devices/system/cpu/cpu4/cpufreq/schedutil/pl 1
+    # Balanced VM & download sequential writeback I/O
+    write /proc/sys/vm/swappiness 60
     write /proc/sys/vm/vfs_cache_pressure 60
+    write /proc/sys/vm/dirty_ratio 30
+    write /proc/sys/vm/dirty_background_ratio 10
+    write /sys/block/sda/queue/read_ahead_kb 512
+
+# Guard: if init.oplus.nandswap.sh fires late (~86s) and bumps swappiness to 160, immediately restore 60
+on property:sys.oplus.nandswap.init=true
+    write /proc/sys/vm/swappiness 60
+    write /proc/sys/vm/dirty_ratio 30
+    write /proc/sys/vm/dirty_background_ratio 10
+    write /sys/block/sda/queue/read_ahead_kb 512

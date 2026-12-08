@@ -18,11 +18,11 @@ on property:sys.boot_completed=1
     write /sys/devices/system/cpu/cpufreq/policy0/schedutil/pl 1
     write /sys/devices/system/cpu/cpufreq/policy4/schedutil/up_rate_limit_us 500
     write /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us 25000
-    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/hispeed_load 75
+    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/hispeed_load 65
     write /sys/devices/system/cpu/cpufreq/policy4/schedutil/hispeed_freq 1804800
     write /sys/devices/system/cpu/cpufreq/policy4/schedutil/pl 1
-    write /proc/sys/vm/swappiness 80
-    write /sys/block/sda/queue/read_ahead_kb 256
+    write /proc/sys/vm/swappiness 60
+    write /sys/block/sda/queue/read_ahead_kb 512
     setprop debug.sf.oplus_display_trace.enable 0
     setprop debug.sf.auto_latch_unsignaled 1
     setprop persist.sys.pkwallet.support false

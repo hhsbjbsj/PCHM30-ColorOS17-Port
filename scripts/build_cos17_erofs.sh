@@ -981,6 +981,13 @@ print(f"  [PASS] {p}: features={names}")
 PY
 chmod 0644 "$BOOTREG_FEAT"
 
+# 6.9e3 Exempt com.heytap.colorfulengine from HANS background freeze (prevents live/dynamic wallpaper black screen on app exit)
+HANS_XML="$WORK/merged/my_stock/etc/extension/sys_hans_hardcoded_app_type_list.xml"
+if [ -f "$HANS_XML" ] && ! grep -q 'com.heytap.colorfulengine' "$HANS_XML"; then
+  sed -i 's|<pkg-type pkgName="com.android.wallpaper.livepicker" typeCode="1000"/>|<pkg-type pkgName="com.android.wallpaper.livepicker" typeCode="1000"/>\n    <pkg-type pkgName="com.heytap.colorfulengine" typeCode="1000"/>|' "$HANS_XML"
+  echo "  [PASS] Added com.heytap.colorfulengine to HANS freeze-exempt list"
+fi
+
 # 6.9f Patch /system_ext/lib64/libavenhancements.so & /system_ext/lib/libavenhancements.so:
 #      ExtendedACodec::setupOmxVpp() crashes with SIGSEGV inside LWOmxNode::freeNode() on PCHM30's Android 11
 #      OMX media.codec HAL whenever any app (e.g. Bilibili) configures hardware video decoding (OMX.qcom.video.decoder.*).
@@ -1438,6 +1445,24 @@ merged_kv["ro.surface_flinger.enable_frame_rate_override"] = "false"
 merged_kv["persist.sys.horae.enable"] = "0"
 merged_kv["dalvik.vm.usap_pool_enabled"] = "true"
 merged_kv["sys.usap.enable"] = "true"
+# v6 native bugfixes: Bug #1 (nandswap/hybridswap storm), Bug #2 (no -Xss3M 4MB stack, AAudio MMAP=1, no Spatializer), Bug #3 (no force_sw_gles/UHDR/LocalHDR/wallpaperanim)
+merged_kv["aaudio.mmap_policy"] = "1"
+merged_kv["aaudio.mmap_exclusive_policy"] = "1"
+merged_kv["ro.audio.spatializer_enabled"] = "false"
+merged_kv["persist.bluetooth.spatial_audio_support"] = "false"
+merged_kv["persist.sys.force_sw_gles"] = "0"
+merged_kv["debug.sf.hw"] = "1"
+merged_kv["debug.egl.hw"] = "1"
+merged_kv["persist.sys.feature.uhdr.support"] = "false"
+merged_kv["persist.sys.feature.localhdr_version"] = "0"
+merged_kv["persist.sys.feature.hdr_vision_app"] = "0"
+merged_kv["persist.sys.feature.dolby_vision"] = "0"
+merged_kv["persist.sys.feature.dolby_vision_app"] = "0"
+merged_kv["persist.sys.wallpaperanimation.enable"] = "false"
+merged_kv["persist.sys.oplus.nandswap"] = "false"
+merged_kv["persist.sys.oplus.nandswap.condition"] = "false"
+merged_kv["persist.sys.oplus.hybridswap_app_memcg"] = "false"
+merged_kv["persist.sys.oplus.hybridswap_app_uid_memcg"] = "false"
 
 prod_identity = {
     "ro.product.brand": "OPPO",
@@ -1463,7 +1488,7 @@ forbidden = ("ro.vendor.api_level", "ro.product.first_api_level", "ro.vendor.gpu
 for fk in forbidden:
     assert fk not in merged_kv and fk not in prod_identity, f"[FATAL] Forbidden donor property leaked: {fk}"
 
-# Strip conflicting donor VRR/Pixelworks/Horae/USAP props so native 60Hz & USAP always take effect
+# Strip conflicting donor VRR/Pixelworks/Horae/USAP + v6 bugfix props so native fixes always take effect
 conflict_keys = (
     "persist.oplus.display.pixelworks",
     "persist.oplus.display.vrr",
@@ -1474,11 +1499,29 @@ conflict_keys = (
     "persist.sys.horae.enable",
     "dalvik.vm.usap_pool_enabled",
     "sys.usap.enable",
+    "dalvik.vm.extra-opts",
+    "persist.sys.force_sw_gles",
+    "debug.sf.hw",
+    "debug.egl.hw",
+    "aaudio.mmap_policy",
+    "aaudio.mmap_exclusive_policy",
+    "ro.audio.spatializer_enabled",
+    "persist.bluetooth.spatial_audio_support",
+    "persist.sys.feature.uhdr.support",
+    "persist.sys.feature.localhdr_version",
+    "persist.sys.feature.hdr_vision_app",
+    "persist.sys.feature.dolby_vision",
+    "persist.sys.feature.dolby_vision_app",
+    "persist.sys.wallpaperanimation.enable",
+    "persist.sys.oplus.nandswap",
+    "persist.sys.oplus.nandswap.condition",
+    "persist.sys.oplus.hybridswap_app_memcg",
+    "persist.sys.oplus.hybridswap_app_uid_memcg",
 )
 for other_bp in root.rglob("build.prop"):
     if other_bp.is_file() and not other_bp.is_symlink() and other_bp != prod_prop:
         patch_prop_file(other_bp, overrides={}, strip_list=conflict_keys)
-patch_prop_file(prod_prop, overrides={**prod_identity, **merged_kv}, strip_list=())
+patch_prop_file(prod_prop, overrides={**prod_identity, **merged_kv}, strip_list=("dalvik.vm.extra-opts",))
 print(f"  [PASS] Merged {len(merged_kv)} allowlisted /my_* properties + OPPO PCHM30 identity into {prod_prop.relative_to(root)}")
 PY
 
