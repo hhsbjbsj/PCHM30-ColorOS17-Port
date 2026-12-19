@@ -25,7 +25,7 @@ jobs:
           tar -xzf /tmp/pd.tar.gz -C /tmp
           sudo install -m 0755 /tmp/payload-dumper-go /usr/local/bin/payload-dumper-go
 
-      - name: Extract AIUnit / OCR / UMS / DirectService configs from PJZ110_17.0.1.202
+      - name: Extract AIUnit / OcrScanner / UMS / configs from PJZ110_17.0.1.202
         run: |
           set -Eeuo pipefail
           WORK=/tmp/extract_ai
@@ -38,51 +38,40 @@ jobs:
             -d "$WORK" -o donor.zip "$RESOLVED"
           unzip -o -j "$WORK/donor.zip" payload.bin -d "$WORK"
           rm -f "$WORK/donor.zip"
-          payload-dumper-go -p my_stock,my_product,my_bigball,my_heytap,product,system_ext -o "$WORK/imgs" "$WORK/payload.bin"
+          payload-dumper-go -p my_stock,my_product -o "$WORK/imgs" "$WORK/payload.bin"
           rm -f "$WORK/payload.bin"
 
-          for p in my_stock my_product my_bigball my_heytap product system_ext; do
+          for p in my_stock my_product; do
             img="$WORK/imgs/${p}.img"
             [ -f "$img" ] || continue
             mkdir -p "$WORK/mnt/$p"
             sudo mount -t erofs -o ro,loop "$img" "$WORK/mnt/$p" || fsck.erofs --extract="$WORK/mnt/$p" "$img" >/dev/null
           done
 
-          echo "=== Matching AI / OCR / UMS / Direct / Scene / Memory directories ==="
-          find "$WORK/mnt" -maxdepth 4 -type d \( -iname '*aiunit*' -o -iname '*ocr*' -o -iname 'ums' -o -iname '*pantanal*' -o -iname '*aimemory*' -o -iname '*sceneservice*' -o -iname '*direct*' -o -iname '*speech*' \) \
-            -exec du -sh {} + | sort -h
-
-          # Copy AIUnit, OcrService/OcrScanner, UMS (excluding >30MB offline NPU model blobs if any)
-          for target in AIUnit OcrService OcrScanner ColorOcrService UMS; do
-            while IFS= read -r d; do
-              rel="${d#$WORK/mnt/}"
-              echo "  Copying $rel ($(du -sh "$d" | cut -f1))"
+          # Copy AIUnit, OcrScanner, UMS, SceneService, AIMemory
+          for rel in my_stock/priv-app/AIUnit my_stock/del-app/OcrScanner my_stock/priv-app/UMS my_stock/priv-app/SceneService my_stock/app/AIMemory; do
+            src="$WORK/mnt/$rel"
+            if [ -d "$src" ]; then
+              echo "  Copying $rel ($(sudo du -sh "$src" | cut -f1))"
               mkdir -p "$WORK/out/pkgs/$(dirname "$rel")"
-              cp -a "$d" "$WORK/out/pkgs/$rel"
-            done < <(find "$WORK/mnt" -maxdepth 3 -type d -name "$target" 2>/dev/null || true)
-          done
-
-          # Also check /etc/permissions & /etc/extension for aiunit / ocr / globalcollect / direct / ums
-          grep -rnE 'com\.oplus\.aiunit|com\.coloros\.ocr|com\.oplus\.pantanal\.ums|globalcollect|layout_analysis|colordirectservice' \
-            "$WORK/mnt"/*/etc/permissions "$WORK/mnt"/*/etc/extension 2>/dev/null | head -n 120 > "$WORK/out/configs/feature_grep.txt" || true
-
-          # Extract matching privapp-permissions XML snippets
-          for xml in "$WORK/mnt"/*/etc/permissions/*privapp*.xml "$WORK/mnt"/*/etc/permissions/*aiunit*.xml "$WORK/mnt"/*/etc/permissions/*ocr*.xml; do
-            [ -f "$xml" ] || continue
-            if grep -qE 'com\.oplus\.aiunit|com\.coloros\.ocr|com\.oplus\.pantanal\.ums|com\.coloros\.colordirectservice|com\.heytap\.speechassist' "$xml"; then
-              rel="${xml#$WORK/mnt/}"
-              mkdir -p "$WORK/out/configs/$(dirname "$rel")"
-              cp -a "$xml" "$WORK/out/configs/$rel"
+              sudo cp -a "$src" "$WORK/out/pkgs/$rel"
             fi
           done
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out"
 
-          echo "=== Extracted package summary ==="
-          du -sh "$WORK/out/pkgs"/* "$WORK/out/pkgs"/*/* "$WORK/out/pkgs"/*/*/* 2>/dev/null || true
+          # Extract all permissions & feature configs from my_stock & my_product
+          for xml in "$WORK/mnt"/*/etc/permissions/*.xml "$WORK/mnt"/*/etc/extension/*.xml; do
+            [ -f "$xml" ] || continue
+            if sudo grep -qE 'com\.oplus\.aiunit|com\.coloros\.ocr|com\.oplus\.pantanal\.ums|com\.coloros\.colordirectservice|com\.heytap\.speechassist|globalcollect|layout_analysis' "$xml" 2>/dev/null; then
+              rel="${xml#$WORK/mnt/}"
+              mkdir -p "$WORK/out/configs/$(dirname "$rel")"
+              sudo cp -a "$xml" "$WORK/out/configs/$rel"
+            fi
+          done
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/out"
+
+          echo "=== Extracted APKs ==="
           find "$WORK/out/pkgs" -name '*.apk' -exec ls -lh {} +
-
-          # Check if AIUnit APK has any huge model blobs (>15MB)
-          find "$WORK/out/pkgs" -type f -size +15M -exec ls -lh {} + || true
-
           cd "$WORK/out"
           zip -r -1 "$WORK/cos17-aiunit-deps.zip" pkgs configs
           ls -lh "$WORK/cos17-aiunit-deps.zip"
