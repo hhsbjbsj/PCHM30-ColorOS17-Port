@@ -82,5 +82,6 @@ jobs:
         run: |
           set -Eeuo pipefail
           TAG="cos17-aiunit-deps"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "ColorOS 17 AIUnit & OCR Dependencies (PJZ110)" --notes "Extracted from PJZ110_17.0.1.202 for ColorDirectService LivePhoto extraction & Breeno testing"
-          gh release upload "$TAG" /tmp/extract_ai/cos17-aiunit-deps.zip --clobber
+          REPO="${{ github.repository }}"
+          gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh release create "$TAG" -R "$REPO" --title "ColorOS 17 AIUnit & OCR Dependencies (PJZ110)" --notes "Extracted from PJZ110_17.0.1.202 for ColorDirectService LivePhoto extraction & Breeno testing"
+          gh release upload "$TAG" -R "$REPO" /tmp/extract_ai/cos17-aiunit-deps.zip --clobber
