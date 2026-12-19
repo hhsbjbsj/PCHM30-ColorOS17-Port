@@ -1,0 +1,97 @@
+name: Extract ColorOS 17 AIUnit & DirectService Deps
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract-aiunit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          df -h
+
+      - name: Install tools
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils aria2 unzip file aapt zip
+          curl -fSL "https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_amd64.tar.gz" -o /tmp/pd.tar.gz
+          tar -xzf /tmp/pd.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/payload-dumper-go /usr/local/bin/payload-dumper-go
+
+      - name: Extract AIUnit / OCR / UMS / DirectService configs from PJZ110_17.0.1.202
+        run: |
+          set -Eeuo pipefail
+          WORK=/tmp/extract_ai
+          mkdir -p "$WORK/imgs" "$WORK/mnt" "$WORK/out/pkgs" "$WORK/out/configs"
+          DONOR_URL="https://component-ota-cn.allawntech.com/downloadCheck?c=388fa3159a363ce13909c402dff0b57b&p=a6c78fdd3654888b3ace8cfa16cc326d9725f9b24f3054f685bc00be93280096ebbe66d2b62a3527e83dd3282179&d=e181cd82745f88956e8098ec0182623bca30a2a51b7b03ead6e04ce9ca7400d5b4e921c5b4276d&g=0ff0fafc3b2d47d6b2a7fe78ec3d78a5&id=6b06ad33350d39017fff56a3&taste=1&supportDLTaste=0&mode=1&tr=manual&s=5ad78fd889f97fa10e098e865182f3be"
+          LOC="$(curl -fsSI -H 'userid: oplus-ota|' -A 'okhttp/4.9.3' "$DONOR_URL" | awk 'BEGIN{IGNORECASE=1} /^location:/{sub(/^[^:]+:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit}')"
+          RESOLVED="${LOC:-$DONOR_URL}"
+          aria2c -x 16 -s 16 -k 1M --file-allocation=none --console-log-level=warn \
+            --header="userid: oplus-ota|" --header="User-Agent: okhttp/4.9.3" \
+            -d "$WORK" -o donor.zip "$RESOLVED"
+          unzip -o -j "$WORK/donor.zip" payload.bin -d "$WORK"
+          rm -f "$WORK/donor.zip"
+          payload-dumper-go -p my_stock,my_product,my_bigball,my_heytap,product,system_ext -o "$WORK/imgs" "$WORK/payload.bin"
+          rm -f "$WORK/payload.bin"
+
+          for p in my_stock my_product my_bigball my_heytap product system_ext; do
+            img="$WORK/imgs/${p}.img"
+            [ -f "$img" ] || continue
+            mkdir -p "$WORK/mnt/$p"
+            sudo mount -t erofs -o ro,loop "$img" "$WORK/mnt/$p" || fsck.erofs --extract="$WORK/mnt/$p" "$img" >/dev/null
+          done
+
+          echo "=== Matching AI / OCR / UMS / Direct / Scene / Memory directories ==="
+          find "$WORK/mnt" -maxdepth 4 -type d \( -iname '*aiunit*' -o -iname '*ocr*' -o -iname 'ums' -o -iname '*pantanal*' -o -iname '*aimemory*' -o -iname '*sceneservice*' -o -iname '*direct*' -o -iname '*speech*' \) \
+            -exec du -sh {} + | sort -h
+
+          # Copy AIUnit, OcrService/OcrScanner, UMS (excluding >30MB offline NPU model blobs if any)
+          for target in AIUnit OcrService OcrScanner ColorOcrService UMS; do
+            while IFS= read -r d; do
+              rel="${d#$WORK/mnt/}"
+              echo "  Copying $rel ($(du -sh "$d" | cut -f1))"
+              mkdir -p "$WORK/out/pkgs/$(dirname "$rel")"
+              cp -a "$d" "$WORK/out/pkgs/$rel"
+            done < <(find "$WORK/mnt" -maxdepth 3 -type d -name "$target" 2>/dev/null || true)
+          done
+
+          # Also check /etc/permissions & /etc/extension for aiunit / ocr / globalcollect / direct / ums
+          grep -rnE 'com\.oplus\.aiunit|com\.coloros\.ocr|com\.oplus\.pantanal\.ums|globalcollect|layout_analysis|colordirectservice' \
+            "$WORK/mnt"/*/etc/permissions "$WORK/mnt"/*/etc/extension 2>/dev/null | head -n 120 > "$WORK/out/configs/feature_grep.txt" || true
+
+          # Extract matching privapp-permissions XML snippets
+          for xml in "$WORK/mnt"/*/etc/permissions/*privapp*.xml "$WORK/mnt"/*/etc/permissions/*aiunit*.xml "$WORK/mnt"/*/etc/permissions/*ocr*.xml; do
+            [ -f "$xml" ] || continue
+            if grep -qE 'com\.oplus\.aiunit|com\.coloros\.ocr|com\.oplus\.pantanal\.ums|com\.coloros\.colordirectservice|com\.heytap\.speechassist' "$xml"; then
+              rel="${xml#$WORK/mnt/}"
+              mkdir -p "$WORK/out/configs/$(dirname "$rel")"
+              cp -a "$xml" "$WORK/out/configs/$rel"
+            fi
+          done
+
+          echo "=== Extracted package summary ==="
+          du -sh "$WORK/out/pkgs"/* "$WORK/out/pkgs"/*/* "$WORK/out/pkgs"/*/*/* 2>/dev/null || true
+          find "$WORK/out/pkgs" -name '*.apk' -exec ls -lh {} +
+
+          # Check if AIUnit APK has any huge model blobs (>15MB)
+          find "$WORK/out/pkgs" -type f -size +15M -exec ls -lh {} + || true
+
+          cd "$WORK/out"
+          zip -r -1 "$WORK/cos17-aiunit-deps.zip" pkgs configs
+          ls -lh "$WORK/cos17-aiunit-deps.zip"
+
+      - name: Publish cos17-aiunit-deps.zip to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          TAG="cos17-aiunit-deps"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "ColorOS 17 AIUnit & OCR Dependencies (PJZ110)" --notes "Extracted from PJZ110_17.0.1.202 for ColorDirectService LivePhoto extraction & Breeno testing"
+          gh release upload "$TAG" /tmp/extract_ai/cos17-aiunit-deps.zip --clobber
